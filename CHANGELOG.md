@@ -1,3 +1,5 @@
+## [0.3.5](https://github.com/robinmiau/vscode-ruffle/compare/v0.3.4...v0.3.5) (2026-12-02)
+
 ## [0.3.4](https://github.com/robinmiau/vscode-ruffle/compare/v0.3.3...v0.3.4) (2026-09-06)
 
 ## [0.3.3](https://github.com/robinmiau/vscode-ruffle/compare/v0.3.2...v0.3.3) (2026-08-02)
