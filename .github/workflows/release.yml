@@ -1,6 +1,9 @@
 name: Release
 
 on:
+  schedule:
+    - cron: '23 9 * * 4'
+      timezone: 'Europe/Berlin'
   push:
     tags:
       - 'v*'
@@ -15,11 +18,62 @@ on:
           - minor
           - major
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  check-ruffle:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.compare.outputs.changed }}
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v6
+      with:
+        fetch-depth: 0
+
+    - name: Compare bundled Ruffle versions
+      id: compare
+      run: |
+        node <<'NODE'
+        const { execFileSync } = require('node:child_process');
+        const { appendFileSync, readFileSync } = require('node:fs');
+
+        const packagePath = 'node_modules/@ruffle-rs/ruffle';
+        const current = JSON.parse(readFileSync('package-lock.json', 'utf8')).packages[packagePath].version;
+        const [tag] = execFileSync('git', [
+          'tag', '--merged', 'HEAD', '--sort=-version:refname', '--list', 'v[0-9]*',
+        ], { encoding: 'utf8' }).trim().split('\n');
+
+        let previous;
+        if (tag) {
+          const previousLock = execFileSync('git', ['show', `${tag}:package-lock.json`], { encoding: 'utf8' });
+          previous = JSON.parse(previousLock).packages[packagePath].version;
+        }
+
+        console.log(`Bundled Ruffle: ${previous ?? 'no previous release'} -> ${current}`);
+        appendFileSync(process.env.GITHUB_OUTPUT, `changed=${current !== previous}\n`);
+        NODE
+
+  test-ruffle:
+    needs: check-ruffle
+    if: needs.check-ruffle.outputs.changed == 'true'
+    uses: ./.github/workflows/test.yml
+    permissions:
+      contents: read
+
   release:
+    needs: test-ruffle
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || needs.test-ruffle.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      tag: ${{ steps.version.outputs.tag || github.ref_name }}
     steps:
     - name: Validate manual dispatch ref
       if: ${{ github.event_name == 'workflow_dispatch' && github.ref_type != 'branch' }}
@@ -30,7 +84,6 @@ jobs:
     - name: Checkout
       uses: actions/checkout@v6
       with:
-        ref: ${{ github.ref }}
         fetch-depth: 0
 
     - name: Install Node.js
@@ -43,38 +96,54 @@ jobs:
       run: npm ci
 
     - name: Bump version
-      if: ${{ github.event_name == 'workflow_dispatch' }}
+      if: ${{ github.ref_type == 'branch' }}
       id: version
+      env:
+        VERSION_BUMP: ${{ inputs.version || 'patch' }}
       run: |
         git config user.name "github-actions[bot]"
         git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-        npm version "${{ inputs.version }}"
+        npm version "$VERSION_BUMP"
         tag="v$(node -p "require('./package.json').version")"
         echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-    - name: Install vsce
-      run: npm install -g @vscode/vsce
-
     - name: Create VSIX package
-      run: vsce package
+      run: npx --yes @vscode/vsce@4.1.1 package
 
     - name: Push version commit and tag
-      if: ${{ github.event_name == 'workflow_dispatch' }}
-      run: |
-        git push origin HEAD:${{ github.ref_name }}
-        git push origin "refs/tags/${{ steps.version.outputs.tag }}"
+      if: ${{ github.ref_type == 'branch' }}
+      env:
+        RELEASE_TAG: ${{ steps.version.outputs.tag }}
+      run: git push --atomic origin "HEAD:$GITHUB_REF" "refs/tags/$RELEASE_TAG"
 
     - name: Upload VSIX to release
       uses: softprops/action-gh-release@v2
       with:
         files: '*.vsix'
+        fail_on_unmatched_files: true
         generate_release_notes: true
         tag_name: ${{ steps.version.outputs.tag || github.ref_name }}
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-    - name: Publish to VS Code Marketplace
-      if: ${{ env.VSCE_PAT != '' }}
-      run: vsce publish
+  publish:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+    - name: Install Node.js
+      uses: actions/setup-node@v6
+      with:
+        node-version: 24
+
+    - name: Download release package
       env:
-        VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        GH_REPO: ${{ github.repository }}
+        GH_TOKEN: ${{ github.token }}
+        RELEASE_TAG: ${{ needs.release.outputs.tag }}
+      run: gh release download --pattern '*.vsix' -- "$RELEASE_TAG"
+
+    - name: Publish to VS Code Marketplace
+      run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath *.vsix

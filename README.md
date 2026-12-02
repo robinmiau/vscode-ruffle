@@ -34,20 +34,22 @@ This extension contributes the following settings:
 
 ### Releasing
 
-To create a new release:
+Dependabot checks for dependency updates on Mondays. On Thursdays, the release workflow compares the bundled Ruffle version against the latest release tag on the default branch. If the version changed, it runs the extension tests and publishes a patch release after they pass.
+
+For a manual release, run **Actions → Release → Run workflow** and select a version bump. You can also create a release from a local tag:
 
 1. **Bump the version and generate changelog:**
    ```bash
    npm version patch  # or minor, or major
    ```
-   This automatically runs `npm run changelog` and commits the updated `CHANGELOG.md`
+   The version script updates and commits `CHANGELOG.md`.
 
 2. **Push the version commit and tag:**
    ```bash
    git push && git push --tags
    ```
 
-3. **The GitHub Actions workflow** triggers on the pushed tag, builds and packages the extension, creates a GitHub release with the `.vsix` file, and publishes to VS Code Marketplace (if `VSCE_PAT` secret is configured).
+3. **The GitHub Actions workflow** triggers on the pushed tag, builds and packages the extension, creates a GitHub release with the `.vsix` file, and publishes to the VS Code Marketplace using Trusted Publishing.
 
 ## Acknowledgments
 
